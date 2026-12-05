@@ -15,12 +15,12 @@ license=('GPL-3.0-or-later')
 depends=('glibc' 'libgcc' 'libpipewire' 'pipewire' 'pipewire-audio'
          'pipewire-session-manager' 'wayland' 'libxkbcommon' 'vulkan-icd-loader'
          'fontconfig' 'hicolor-icon-theme')
-makedepends=('cargo' 'clang' 'pkgconf' 'python' 'git')
+makedepends=('cargo' 'clang' 'pkgconf' 'python')
 optdepends=('xdg-desktop-portal: file dialogs (with a FileChooser backend such as xdg-desktop-portal-gtk, -kde or -gnome)'
             'vulkan-driver: GPU rendering (falls back to the CPU renderer without one)')
 conflicts=('fastgraph-git')
 options=('!lto' '!debug')
-source=("fastgraph-linux::git+https://github.com/brpjerry/fastgraph-linux.git#tag=v$pkgver")
+source=('source.tar')
 sha256sums=('SKIP')
 # The one supported target (arch is x86_64 only). Naming it on every Cargo
 # call keeps a configured build.target from moving the binary away from the
@@ -29,13 +29,13 @@ _target="$CARCH-unknown-linux-gnu"
 
 
 prepare() {
-    cd "$srcdir/fastgraph-linux"
+    cd "$srcdir/source"
     export CARGO_TARGET_DIR=target
     cargo fetch --locked --target "$_target"
 }
 
 build() {
-    cd "$srcdir/fastgraph-linux"
+    cd "$srcdir/source"
     export CARGO_TARGET_DIR=target
     # Keep the builder's home and build directories out of the binary.
     export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/build"
@@ -43,7 +43,7 @@ build() {
 }
 
 check() {
-    cd "$srcdir/fastgraph-linux"
+    cd "$srcdir/source"
     export CARGO_TARGET_DIR=target
     # Keep the builder's home and build directories out of the binary.
     export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/build"
@@ -58,12 +58,13 @@ check() {
 }
 
 package() {
-    cd "$srcdir/fastgraph-linux"
+    cd "$srcdir/source"
     install -Dm755 "target/$_target/release/fastgraph" "$pkgdir/usr/bin/fastgraph"
     install -Dm644 contrib/fastgraph.desktop "$pkgdir/usr/share/applications/fastgraph.desktop"
     install -Dm644 contrib/fastgraph.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/fastgraph.svg"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 .source-revision "$pkgdir/usr/share/doc/$pkgname/source-revision"
     # Statically linked Rust dependencies retain their original license notices.
     python packaging/arch/collect-licenses.py "$pkgdir/usr/share/licenses/$pkgname/dependencies"
 }

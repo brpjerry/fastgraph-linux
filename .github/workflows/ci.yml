@@ -4,26 +4,106 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ''
+      pkgver:
+        type: string
+        default: ''
+      pkgrel:
+        type: string
+        default: ''
+      release-mode:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
+    name: Lint and test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container: archlinux:base-devel
     steps:
       - name: Install dependencies
         run: pacman -Syu --noconfirm --needed git rust clang pkgconf python libpipewire wayland libxkbcommon fontconfig
-      - uses: actions/checkout@v4
-      - name: PKGBUILD version matches Cargo
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Checkout workflows preflight script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: brpjerry/workflows
+          ref: 087c3641dcdb1bdb30f7f7c556433b45c75442eb
+          path: .workflows-tools
+          sparse-checkout: scripts/preflight.py
+          persist-credentials: false
+
+      - name: Check version sync
         run: |
-          pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
-          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          echo "PKGBUILD $pkgver, Cargo $cargo_version"
-          test "$pkgver" = "$cargo_version"
+          python3 .workflows-tools/scripts/preflight.py \
+            --check-sync \
+            --manifest-path Cargo.toml \
+            --pkgbuild-path packaging/arch/PKGBUILD
+          rm -rf .workflows-tools
+
       - name: Format
         run: cargo fmt --all --check
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
       - name: Tests
         env:
           ICED_TEST_BACKEND: tiny-skia
         run: cargo test --workspace --locked
+
+      - name: Packaging unit tests
+        run: python -m unittest discover -s packaging/arch -p 'test_*.py'
+
+  arch-package:
+    name: Arch package
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Build Arch package
+        uses: brpjerry/workflows/actions/arch-build@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        with:
+          pkgbuild-dir: packaging/arch
+          output-dir: dist
+          source-mode: archive
+          pkgver: ${{ inputs.pkgver }}
+          pkgrel: ${{ inputs.pkgrel }}
+
+      - name: Verify Arch package
+        uses: brpjerry/workflows/actions/arch-check@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        with:
+          packages-dir: dist
+          check-script: packaging/arch/check.sh
+          check-source-revision: 'true'
+
+      - name: Upload built package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.release-mode && 'release-arch' || 'ci-arch' }}
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error

@@ -25,16 +25,14 @@ Wayland-native window.
 
 ## Install (Arch)
 
-```sh
-git clone https://github.com/brpjerry/fastgraph-linux.git && cd fastgraph-linux/packaging/arch && makepkg -si
-```
-
-This builds and installs the `fastgraph` package of the release named in the PKGBUILD, with a
-desktop entry and icon. Check the installed version with `fastgraph --version`.
-
-Each tagged release also has a prebuilt package on the
+Each tagged release has a prebuilt package on the
 [Releases](https://github.com/brpjerry/fastgraph-linux/releases) page, built by GitHub Actions.
-Install it with `sudo pacman -U fastgraph-*.pkg.tar.zst`.
+Install it with `sudo pacman -U fastgraph-*.pkg.tar.zst`, then check the installed version with
+`fastgraph --version`.
+
+To build the package from a local checkout instead, stage `source.tar` from `HEAD` (for example
+with `brpjerry/workflows` `arch-build` or `git archive --prefix=source/ HEAD -o packaging/arch/source.tar`
+plus `.source-revision`) and run `makepkg -si` in `packaging/arch`.
 
 ## Build from source
 
