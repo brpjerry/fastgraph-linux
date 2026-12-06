@@ -4,26 +4,72 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ''
+      pkgver:
+        type: string
+        default: ''
+      pkgrel:
+        type: string
+        default: ''
+      release-mode:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
+    name: Lint and test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container: archlinux:base-devel
     steps:
       - name: Install dependencies
         run: pacman -Syu --noconfirm --needed git rust clang pkgconf python libpipewire wayland libxkbcommon fontconfig
-      - uses: actions/checkout@v4
-      - name: PKGBUILD version matches Cargo
-        run: |
-          pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
-          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          echo "PKGBUILD $pkgver, Cargo $cargo_version"
-          test "$pkgver" = "$cargo_version"
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Check version sync
+        uses: brpjerry/workflows/actions/preflight@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
+        with:
+          check-sync: 'true'
+          manifest-path: Cargo.toml
+          pkgbuild-path: packaging/arch/PKGBUILD
+
       - name: Format
         run: cargo fmt --all --check
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
       - name: Tests
         env:
           ICED_TEST_BACKEND: tiny-skia
         run: cargo test --workspace --locked
+
+      - name: Packaging unit tests
+        run: python -m unittest discover -s packaging/arch -p 'test_*.py'
+
+  arch-package:
+    uses: brpjerry/workflows/.github/workflows/arch-package.yml@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
+    with:
+      ref: ${{ inputs.ref }}
+      source-mode: archive
+      pkgver: ${{ inputs.pkgver }}
+      pkgrel: ${{ inputs.pkgrel }}
+      check-source-revision: true
+      release-mode: ${{ inputs.release-mode == true }}
