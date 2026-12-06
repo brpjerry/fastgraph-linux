@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -47,9 +47,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: brpjerry/workflows
-          ref: 087c3641dcdb1bdb30f7f7c556433b45c75442eb
+          ref: 087c3641dcdb1bdb30f7f7c556433b45c75442eb # Update with the brpjerry/workflows action pins.
           path: .workflows-tools
-          sparse-checkout: scripts/preflight.py
+          sparse-checkout: /scripts/preflight.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Check version sync

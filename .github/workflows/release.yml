@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.2.0 or v0.2.0-2)'
+        description: 'Release tag on a commit with the source.tar PKGBUILD and package check (e.g. v0.3.0 or v0.3.0-2)'
         required: true
         type: string
 
@@ -21,7 +21,6 @@ jobs:
     outputs:
       tag: ${{ steps.preflight.outputs.tag }}
       commit: ${{ steps.preflight.outputs.commit }}
-      version: ${{ steps.preflight.outputs.version }}
       pkgver: ${{ steps.preflight.outputs.pkgver }}
       pkgrel: ${{ steps.preflight.outputs.pkgrel }}
       arch-only: ${{ steps.preflight.outputs.arch-only }}
@@ -31,7 +30,7 @@ jobs:
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
           persist-credentials: false
 
       - name: Validate release metadata

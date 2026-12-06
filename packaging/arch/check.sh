@@ -3,8 +3,10 @@ set -euo pipefail
 
 version_output="$(env -u WAYLAND_DISPLAY -u DISPLAY fastgraph --version)"
 printf '%s\n' "$version_output"
-if [[ ! "$version_output" =~ ^fastgraph\ [0-9] ]]; then
-    echo "Unexpected fastgraph --version output: ${version_output}" >&2
+installed="$(pacman -Q fastgraph)"
+reported="$(sed -E 's/-(alpha|beta|rc)\.?([0-9]*)$/\1\2/' <<< "$version_output")"
+if [[ "$reported" != "${installed%-*}" ]]; then
+    echo "Installed ${installed}, but --version reported ${version_output}" >&2
     exit 1
 fi
 

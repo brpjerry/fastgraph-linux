@@ -30,9 +30,14 @@ Each tagged release has a prebuilt package on the
 Install it with `sudo pacman -U fastgraph-*.pkg.tar.zst`, then check the installed version with
 `fastgraph --version`.
 
-To build the package from a local checkout instead, stage `source.tar` from `HEAD` (for example
-with `brpjerry/workflows` `arch-build` or `git archive --prefix=source/ HEAD -o packaging/arch/source.tar`
-plus `.source-revision`) and run `makepkg -si` in `packaging/arch`.
+To build and install the committed `HEAD`, run these commands from the root of a clean checkout:
+
+```sh
+revision=$(git rev-parse HEAD)
+git archive --prefix=source/ --add-virtual-file="source/.source-revision:$revision" \
+  -o packaging/arch/source.tar "$revision"
+(cd packaging/arch && makepkg --cleanbuild --force -si)
+```
 
 ## Build from source
 
