@@ -4,7 +4,7 @@ use crate::app::{App, Message};
 use crate::{devices, tabs, theme};
 use fastgraph_core::curve_io::local_time_string;
 use fastgraph_core::set::SetHeader;
-use iced::widget::{button, column, row, rule, scrollable, text};
+use iced::widget::{Row, button, column, row, rule, scrollable, text};
 use iced::{Alignment, Element, Length};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
@@ -49,7 +49,7 @@ pub fn index(pane: Pane) -> usize {
 }
 
 /// One listed file: a button that opens it, and an Import button.
-fn entry<'a>(path: &Path, title: String, detail: String) -> Element<'a, Message> {
+fn entry<'a>(path: &Path, title: String, detail: String) -> Row<'a, Message> {
     row![
         button(
             column![
@@ -70,7 +70,6 @@ fn entry<'a>(path: &Path, title: String, detail: String) -> Element<'a, Message>
     ]
     .spacing(4)
     .align_y(Alignment::Center)
-    .into()
 }
 
 fn set_row<'a>(path: &Path, header: &SetHeader) -> Element<'a, Message> {
@@ -80,7 +79,7 @@ fn set_row<'a>(path: &Path, header: &SetHeader) -> Element<'a, Message> {
         saved_label(header.saved),
         count_label(header.count)
     );
-    entry(path, title, detail)
+    entry(path, title, detail).into()
 }
 
 fn unsaved_row<'a>(path: &Path, header: &SetHeader) -> Element<'a, Message> {
@@ -91,6 +90,13 @@ fn unsaved_row<'a>(path: &Path, header: &SetHeader) -> Element<'a, Message> {
         format!("{} · {}", header.name, count_label(header.count))
     };
     entry(path, title, detail)
+        .push(
+            button(text("Delete"))
+                .on_press(Message::DeleteUnsaved(path.to_path_buf()))
+                .padding([5, 8])
+                .style(theme::button),
+        )
+        .into()
 }
 
 /// The Sets tab.

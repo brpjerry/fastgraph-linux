@@ -99,6 +99,8 @@ pub struct App {
     recovery_started: SystemTime,
     /// The open set's file.
     pub(crate) saved_as: Option<PathBuf>,
+    /// The recovery file the session was opened from, until it is saved.
+    opened_recovery: Option<OpenedRecovery>,
     /// The session changed since it was opened (or saved).
     pub(crate) dirty: bool,
     pub(crate) status: Status,
@@ -179,6 +181,25 @@ pub struct App {
     pub(crate) graph: graph::Graph,
     /// The Export PNG panel, while it is open.
     pub(crate) png: Option<export_png::Options>,
+}
+
+/// A recovery file opened in place of the session.
+struct OpenedRecovery {
+    file: set::FileVersion,
+    /// Every measurement in it was read.
+    whole: bool,
+}
+
+/// A set read for [`Message::SetOpened`].
+#[derive(Debug, Clone)]
+pub struct ReadSet {
+    path: PathBuf,
+    /// The file read, if it could be told apart from a later one there.
+    file: Option<set::FileVersion>,
+    header: SetHeader,
+    entries: Vec<Entry>,
+    /// The problems of the measurements that could not be read.
+    problems: Vec<String>,
 }
 
 pub struct Item {
@@ -308,12 +329,12 @@ pub enum Message {
     /// Add the measurements of the set in this file to the session.
     ImportSet(PathBuf),
     /// A set was read for [`Message::OpenSet`] (true: replace) or
-    /// [`Message::ImportSet`] (false), or not; with the problems of the
-    /// measurements that could not be read.
-    SetOpened(
-        Result<(PathBuf, SetHeader, Vec<Entry>, Vec<String>), String>,
-        bool,
-    ),
+    /// [`Message::ImportSet`] (false), or not.
+    SetOpened(Result<ReadSet, String>, bool),
+    /// Delete the unsaved session in this file.
+    DeleteUnsaved(PathBuf),
+    /// An unsaved session was not deleted, and why.
+    UnsavedNotDeleted(String),
     /// A tab of the left pane.
     PaneSelected(Pane),
     /// The folder listings for the Sets tab: the save folder's sets, and
@@ -438,8 +459,16 @@ fn check_save(path: PathBuf) -> Task<Message> {
 fn read_set(path: PathBuf, replace: bool) -> Task<Message> {
     Task::perform(
         async move {
+            // Before the read: a file written meanwhile then counts as another.
+            let file = set::FileVersion::of(&path).ok();
             set::read_set(&path)
-                .map(|(header, entries, problems)| (path, header, entries, problems))
+                .map(|(header, entries, problems)| ReadSet {
+                    path,
+                    file,
+                    header,
+                    entries,
+                    problems,
+                })
                 .map_err(|e| format!("{e:#}"))
         },
         move |opened| Message::SetOpened(opened, replace),
@@ -515,6 +544,17 @@ fn strip_extension(name: &str) -> &str {
         Some((stem, ext)) if ext.eq_ignore_ascii_case(set::EXTENSION) => stem.trim_end(),
         _ => name,
     }
+}
+
+/// Whether the set in `path` reads back with every one of `entries`.
+fn reads_back(path: &Path, entries: &[Entry]) -> bool {
+    set::read_set(path).is_ok_and(|(_, read, problems)| {
+        problems.is_empty()
+            && entries.iter().all(|e| {
+                read.iter()
+                    .any(|r| r.meta.id == e.meta.id && r.ir.is_some() == e.ir.is_some())
+            })
+    })
 }
 
 /// Write the session to its recovery file, or remove the file when the
@@ -624,6 +664,7 @@ impl App {
             sets_folder: None,
             recovery_started: started,
             saved_as: None,
+            opened_recovery: None,
             dirty: false,
             status: Status {
                 text: String::new(),
@@ -889,6 +930,8 @@ impl App {
                 self.busy = false;
                 self.set_opened(opened, replace);
             }
+            Message::DeleteUnsaved(path) => self.delete_unsaved(path),
+            Message::UnsavedNotDeleted(why) => self.error(format!("Session not deleted: {why}")),
             Message::GraphViewSelected(view) => {
                 self.graph_view = view;
                 self.now = Instant::now();
@@ -1393,7 +1436,8 @@ impl App {
 
     /// Write the session to `path` on the worker (replacing a file there
     /// only if `replace`), and then drop this run's recovery file unless the
-    /// session changed meanwhile.
+    /// session changed meanwhile, and the recovery file the session was
+    /// opened from once the set is known to hold it.
     fn start_save(&mut self, path: PathBuf, replace: bool) {
         self.busy = true;
         // The recovery writes queued before this still run first.
@@ -1402,6 +1446,11 @@ impl App {
         let latest = Arc::clone(&self.recovery_generation);
         let failed = Arc::clone(&self.recovery_failed);
         let recovery = self.recovery.clone();
+        let opened = self
+            .opened_recovery
+            .as_ref()
+            .filter(|o| o.whole)
+            .map(|o| o.file.clone());
         let name = self
             .save_name
             .take()
@@ -1436,6 +1485,12 @@ impl App {
                 // Only a failure to delete matters, and only a little.
                 let _ = std::fs::remove_file(recovery);
             }
+            if let Some(opened) = opened
+                && reads_back(&path, &entries)
+            {
+                // Not deleted, it stays listed, and the row has a Delete button.
+                let _ = opened.delete_recovery();
+            }
             Some(Message::SetSaved(Ok(path)))
         }));
     }
@@ -1448,6 +1503,7 @@ impl App {
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 self.saved_as = Some(path);
+                self.opened_recovery = None;
                 if self.recovery_generation.load(Ordering::SeqCst) == self.saving_generation {
                     self.dirty = false;
                 }
@@ -1476,6 +1532,34 @@ impl App {
                 .collect();
             Some(Message::SetsListed(sets, unsaved, folder))
         }));
+    }
+
+    /// The Delete button of an unsaved session's row. When the session shown
+    /// was opened from that file and may exist nowhere else, this run's
+    /// recovery file takes it over first.
+    fn delete_unsaved(&mut self, path: PathBuf) {
+        if self.busy {
+            return self.wait();
+        }
+        let shown = !self.items.is_empty()
+            && self
+                .opened_recovery
+                .as_ref()
+                .is_some_and(|o| o.file.path() == path);
+        if shown {
+            self.session_changed();
+        }
+        let backup = shown.then(|| Arc::clone(&self.recovery_failed));
+        self.worker.submit(Box::new(move || {
+            if backup.is_some_and(|failed| failed.load(Ordering::SeqCst)) {
+                let why = "it is open, and could not be backed up".into();
+                return Some(Message::UnsavedNotDeleted(why));
+            }
+            set::delete_recovery(&path)
+                .err()
+                .map(|e| Message::UnsavedNotDeleted(format!("{e:#}")))
+        }));
+        self.refresh_sets();
     }
 
     /// Give this run a new recovery file, so the old one, holding the
@@ -1546,6 +1630,7 @@ impl App {
         self.offset_texts.clear();
         self.set_name.clear();
         self.saved_as = None;
+        self.opened_recovery = None;
         self.dirty = false;
         self.hover = None;
         self.status = Status {
@@ -1573,12 +1658,14 @@ impl App {
     /// Put a set's measurements in the session: in place of its items
     /// (`replace`, the session is then that set), or after them with new ids
     /// for those that clash.
-    fn set_opened(
-        &mut self,
-        opened: Result<(PathBuf, SetHeader, Vec<Entry>, Vec<String>), String>,
-        replace: bool,
-    ) {
-        let (path, header, mut entries, problems) = match opened {
+    fn set_opened(&mut self, opened: Result<ReadSet, String>, replace: bool) {
+        let ReadSet {
+            path,
+            file,
+            header,
+            mut entries,
+            problems,
+        } = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 let verb = if replace { "opened" } else { "imported" };
@@ -1617,7 +1704,12 @@ impl App {
             } else {
                 String::new()
             };
-            self.saved_as = (problems.is_empty() && !self.in_recovery_dir(&path)).then_some(path);
+            let whole = problems.is_empty();
+            let recovered = self.in_recovery_dir(&path);
+            self.opened_recovery = file
+                .filter(|_| recovered)
+                .map(|file| OpenedRecovery { file, whole });
+            self.saved_as = (whole && !recovered).then_some(path);
             self.dirty = false;
         } else {
             let taken: HashSet<String> = self.items.iter().map(|i| i.m.meta.id.clone()).collect();

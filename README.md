@@ -218,7 +218,8 @@ Your settings are kept. Unsaved work stays available under **Unsaved sessions**.
 - The **Sets** tab lists the sets in the sets folder, newest first. Click a set to open it in
   place of the session, or press **Import** to add its traces to the session.
 - **Unsaved sessions** lists the sessions earlier runs left unsaved. You can open or import
-  them the same way.
+  them the same way. Opening one and saving it as a set takes it off the list. **Delete** removes
+  it for good, on the first click.
 
 ### Settings
 
@@ -247,7 +248,8 @@ Your settings are kept. Unsaved work stays available under **Unsaved sessions**.
 
 Each run keeps its session in a recovery file, rewritten after every change and removed once
 the session is saved or empty. The five newest recovery files are kept, plus any from the last
-14 days.
+14 days. Saving a session opened from an earlier run's file removes that file too, unless part of
+it could not be read or another running fastgraph uses it.
 
 ## License
 

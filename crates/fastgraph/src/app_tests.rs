@@ -2515,6 +2515,183 @@ fn unsaved_sessions_are_listed() {
     assert!(!app.status.text.contains("2000"), "{}", app.status.text);
 }
 
+/// An unsaved session of two measurements left in `data` by a run that has ended.
+fn left_unsaved(data: &tempfile::TempDir) -> PathBuf {
+    let dir = data.path().join("recovery");
+    std::fs::create_dir_all(&dir).unwrap();
+    // No process has the largest id.
+    let path = set::recovery_path(&dir, UNIX_EPOCH, u32::MAX);
+    let entries = ["a-0", "b-0"].map(|id| set::Entry {
+        meta: meta(id, id),
+        response: flat(1.0),
+        ir: None,
+    });
+    set::write_set(&path, "", &entries).unwrap();
+    path
+}
+
+/// Save the session as "Kept" in the sets folder.
+fn save_as_kept(app: &mut App) {
+    run(app, Message::SetNameInput("Kept".into()));
+    run(app, Message::SaveSet);
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn saving_an_opened_unsaved_session_takes_it_off_the_list() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let other = opened.with_file_name("Earlier measurements.fgset");
+    std::fs::copy(&opened, &other).unwrap();
+    let mut app = browsing(data_in(&data), saves.path());
+    assert_eq!(app.unsaved.len(), 2);
+    run(&mut app, Message::OpenSet(opened.clone()));
+    assert!(opened.exists(), "opening alone deletes nothing");
+    save_as_kept(&mut app);
+    let (_, saved, _) = set::read_set(&saves.path().join("Kept.fgset")).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(!opened.exists());
+    let listed: Vec<_> = app.unsaved.iter().map(|(path, _)| path.clone()).collect();
+    assert_eq!(listed, [other], "only the opened file goes");
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_failed_save_keeps_the_opened_unsaved_session() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let before = std::fs::read(&opened).unwrap();
+    // A file where the sets folder should be.
+    let folder = saves.path().join("sets");
+    std::fs::write(&folder, "").unwrap();
+    let mut app = browsing(data_in(&data), &folder);
+    run(&mut app, Message::OpenSet(opened.clone()));
+    save_as_kept(&mut app);
+    assert_eq!(app.status.level, StatusLevel::Error);
+    assert_eq!(std::fs::read(&opened).unwrap(), before);
+    // The next save, which works, removes it.
+    std::fs::remove_file(&folder).unwrap();
+    save_as_kept(&mut app);
+    assert!(folder.join("Kept.fgset").exists());
+    assert!(!opened.exists());
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_partly_read_unsaved_session_is_kept_after_a_save() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let recovery = data.path().join("recovery");
+    std::fs::create_dir_all(&recovery).unwrap();
+    let opened = half_broken(&recovery);
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(opened.clone()));
+    assert_eq!(names(&app), ["a-0"]);
+    save_as_kept(&mut app);
+    assert!(saves.path().join("Kept.fgset").exists());
+    assert!(opened.exists());
+}
+
+// Another copy of the app may have opened the same session, or still be writing it.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_unsaved_session_written_after_it_was_opened_is_kept_after_a_save() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(opened.clone()));
+    left_unsaved(&data);
+    save_as_kept(&mut app);
+    assert!(saves.path().join("Kept.fgset").exists());
+    assert!(opened.exists());
+}
+
+// A save of another session leaves the file opened before it alone.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_unsaved_session_left_again_is_kept_after_a_save() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let pads = write_pads(saves.path(), "Pads", "Velour");
+    let opened = left_unsaved(&data);
+    for leave in [Message::Clear, Message::OpenSet(pads)] {
+        let mut app = browsing(data_in(&data), saves.path());
+        run(&mut app, Message::OpenSet(opened.clone()));
+        run(&mut app, leave);
+        heard(&mut app, 0.0, false);
+        app.prefs.sets_dir = Some(saves.path().to_path_buf());
+        save_as_kept(&mut app);
+        assert_eq!(app.status.level, StatusLevel::Info, "{}", app.status.text);
+        assert!(opened.exists());
+    }
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn unsaved_sessions_can_be_deleted() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let path = left_unsaved(&data);
+    let earlier = path.with_file_name("Earlier measurements.fgset");
+    std::fs::rename(&path, &earlier).unwrap();
+    write_pads(saves.path(), "Pads", "Velour");
+    let mut app = browsing(data_in(&data), saves.path());
+    // Saved sets have no such button.
+    let sent = click(crate::browser::view(&app), "Delete");
+    assert!(
+        matches!(sent.as_slice(), [Message::DeleteUnsaved(p)] if *p == earlier),
+        "{sent:?}"
+    );
+    for message in sent {
+        run(&mut app, message);
+    }
+    assert!(!earlier.exists());
+    assert!(app.unsaved.is_empty());
+    assert_eq!(app.sets.len(), 1);
+    assert!(!crate::testing::shows(crate::browser::view(&app), "Delete"));
+    // One that can't be deleted says so.
+    run(&mut app, Message::DeleteUnsaved(earlier));
+    assert_eq!(app.status.level, StatusLevel::Error);
+}
+
+// The session shown was read from the file and is nowhere else.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn deleting_the_unsaved_session_that_is_open_backs_it_up_first() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(opened.clone()));
+    assert!(!app.dirty);
+    run(&mut app, Message::DeleteUnsaved(opened.clone()));
+    assert!(!opened.exists());
+    assert_eq!(names(&app), ["a-0", "b-0"]);
+    assert!(app.dirty);
+    assert_eq!(recovered(&app).len(), 2);
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn the_open_unsaved_session_is_not_deleted_without_a_backup() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(opened.clone()));
+    // A folder where this run's recovery file goes: it can't be written.
+    std::fs::create_dir_all(app.recovery.as_ref().unwrap().join("x")).unwrap();
+    // However often it is clicked.
+    for _ in 0..2 {
+        run(&mut app, Message::DeleteUnsaved(opened.clone()));
+        assert!(opened.exists());
+        assert_eq!(app.status.level, StatusLevel::Error);
+    }
+}
+
 // Bugs caught: 0, False positives: 0
 #[test]
 fn opening_over_a_session_keeps_its_recovery_file() {

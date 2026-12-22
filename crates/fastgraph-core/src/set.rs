@@ -362,6 +362,72 @@ pub fn recovery_path(dir: &Path, started: SystemTime, pid: u32) -> PathBuf {
     dir.join(format!("{stamp}-{pid}.{EXTENSION}"))
 }
 
+/// The process whose session the recovery file at `path` holds, from its name; `None` for the
+/// migrated set and the files of versions that did not name it.
+fn recovery_pid(path: &Path) -> Option<u32> {
+    let stem = path.file_stem()?.to_str()?;
+    stem.get("YYYY-MM-DD HHMMSS".len()..)?
+        .strip_prefix('-')?
+        .parse()
+        .ok()
+}
+
+/// Whether `pid` is a running fastgraph. A process that can't be looked at counts as one.
+fn is_fastgraph(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        Ok(name) => name.starts_with("fastgraph"),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Deletes the recovery file at `path`, unless another running fastgraph keeps its session in it.
+pub fn delete_recovery(path: &Path) -> Result<()> {
+    if let Some(pid) = recovery_pid(path)
+        && pid != std::process::id()
+        && is_fastgraph(pid)
+    {
+        bail!("another running fastgraph uses it");
+    }
+    std::fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))
+}
+
+/// The file at a path at one moment. Every save puts a new file there, which is another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileVersion {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified: SystemTime,
+}
+
+impl FileVersion {
+    pub fn of(path: &Path) -> Result<FileVersion> {
+        use std::os::unix::fs::MetadataExt;
+        let ctx = || format!("looking at {}", path.display());
+        let m = std::fs::metadata(path).with_context(ctx)?;
+        Ok(FileVersion {
+            path: path.to_path_buf(),
+            device: m.dev(),
+            inode: m.ino(),
+            len: m.len(),
+            modified: m.modified().with_context(ctx)?,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// [`delete_recovery`], if the file is still this one.
+    pub fn delete_recovery(&self) -> Result<()> {
+        if FileVersion::of(&self.path)? != *self {
+            bail!("{} was written since", self.path.display());
+        }
+        delete_recovery(&self.path)
+    }
+}
+
 /// How long a recovery file is kept however many newer ones there are.
 const RECOVERY_KEEP_SECS: u64 = 14 * 24 * 60 * 60;
 
@@ -716,6 +782,57 @@ mod tests {
     #[test]
     fn safe_file_name_replaces_separators() {
         assert_eq!(safe_file_name("a/b\u{7}c "), "a_b_c");
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn only_a_running_copys_recovery_file_is_kept_from_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        // A process named like the app.
+        let program = dir.path().join("fastgraph");
+        std::os::unix::fs::symlink("/usr/bin/sleep", &program).unwrap();
+        let mut copy = std::process::Command::new(&program)
+            .arg("60")
+            .spawn()
+            .unwrap();
+        // The kernel names it a moment after `spawn` returns.
+        let start = std::time::Instant::now();
+        while !is_fastgraph(copy.id()) && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let file = |pid| recovery_path(dir.path(), UNIX_EPOCH, pid);
+        // Running, ended (no process has this id), and this process' own earlier file.
+        let (running, ended, own) = (file(copy.id()), file(u32::MAX), file(std::process::id()));
+        let migrated = dir.path().join("Earlier measurements.fgset");
+        let unnamed = dir.path().join("2026-01-01 000000.fgset");
+        for path in [&running, &ended, &own, &migrated, &unnamed] {
+            std::fs::write(path, "x").unwrap();
+        }
+        let refused = delete_recovery(&running);
+        for path in [&ended, &own, &migrated, &unnamed] {
+            delete_recovery(path).unwrap();
+            assert!(!path.exists(), "{}", path.display());
+        }
+        copy.kill().unwrap();
+        copy.wait().unwrap();
+        assert!(refused.is_err());
+        assert!(running.exists());
+        delete_recovery(&running).unwrap();
+        assert!(!running.exists());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_rewritten_file_is_another_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = recovery_path(dir.path(), UNIX_EPOCH, u32::MAX);
+        write_set(&path, "s", &two_entries()).unwrap();
+        let opened = FileVersion::of(&path).unwrap();
+        write_set(&path, "s", &two_entries()).unwrap();
+        assert!(opened.delete_recovery().is_err());
+        assert!(path.exists());
+        FileVersion::of(&path).unwrap().delete_recovery().unwrap();
+        assert!(!path.exists());
     }
 
     // Bugs caught: 0, False positives: 0
