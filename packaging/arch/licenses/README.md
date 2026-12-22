@@ -38,7 +38,8 @@ crate. On that branch, for each crate it names:
 3. Rename the crate's key in `fallbacks.json` to the new version. If the crate
    now publishes every notice itself, delete the key instead.
 4. Update the version and commit in the table above. If you deleted the key,
-   remove its row and any file here that nothing else uses.
+   take the crate out of its rows, and remove a row that names no other crate
+   and any notice file that `fallbacks.json` and the tests no longer use.
 
 `python packaging/arch/collect-licenses.py <new folder>` checks the result
 without building the package. It stops at the first crate that still needs
