@@ -90,12 +90,17 @@ fn item_row<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-    if item.m.meta.clipped {
-        line = line.push(
-            text("input clipped")
-                .size(theme::TEXT_SMALL)
-                .style(theme::text(|p| p.warn)),
-        );
+    for (label, applies) in [
+        ("audio dropout", item.dropout),
+        ("input clipped", item.m.meta.clipped),
+    ] {
+        if applies {
+            line = line.push(
+                text(label)
+                    .size(theme::TEXT_SMALL)
+                    .style(theme::text(|p| p.warn)),
+            );
+        }
     }
     line = line.push(space::horizontal());
     let id = &item.m.meta.id;

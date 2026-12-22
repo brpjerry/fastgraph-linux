@@ -1,11 +1,13 @@
 //! The Distortion view's data: the analysis of each sweep with a long
 //! impulse response, computed once on the worker when the item arrives, and
-//! the curves drawn for the measurement the view shows.
+//! the curves drawn for the measurement the view shows. The dropout check of
+//! an opened set's sweeps runs the same way.
 use crate::app::{App, Item, Message};
 use crate::graph::{Curve, DistortionPlot, Ink, Units};
 use crate::theme;
 use fastgraph_core::deconv::ImpulseResponse;
 use fastgraph_core::distortion::{self, Distortion};
+use fastgraph_core::dropout::audio_dropped;
 use fastgraph_core::response::Response;
 use std::sync::{Arc, Weak};
 
@@ -25,6 +27,31 @@ impl App {
         }));
     }
 
+    /// Check on the worker whether audio was lost during `item`, if it is a
+    /// sweep of this version, and report it as [`Message::DropoutFound`].
+    pub(crate) fn queue_dropout_check(&self, item: &Item) {
+        let meta = &item.m.meta;
+        // An older version's impulse response is cut to the response's gate.
+        let (Some(ir), Some(_), Some(drift)) = (&item.ir, meta.ir_peak, meta.drift_ppm) else {
+            return;
+        };
+        let (ir, id) = (Arc::clone(ir), meta.id.clone());
+        self.worker.submit(Box::new(move || {
+            audio_dropped(&ir, drift).then(|| Message::DropoutFound(id, Arc::downgrade(&ir)))
+        }));
+    }
+
+    /// Where the item `id` is in the session, if it still has the impulse
+    /// response `source` (not another that reuses the id).
+    pub(crate) fn item_index(&self, id: &str, source: &Weak<ImpulseResponse>) -> Option<usize> {
+        self.items.iter().position(|i| {
+            i.m.meta.id == id
+                && i.ir
+                    .as_ref()
+                    .is_some_and(|ir| source.ptr_eq(&Arc::downgrade(ir)))
+        })
+    }
+
     /// The analysis of `source` arrived, for an item still in the session
     /// with that impulse response (not another that reuses the id).
     pub(crate) fn distortion_ready(
@@ -33,13 +60,7 @@ impl App {
         source: &Weak<ImpulseResponse>,
         d: Distortion,
     ) {
-        let current = self.items.iter().any(|i| {
-            i.m.meta.id == id
-                && i.ir
-                    .as_ref()
-                    .is_some_and(|ir| source.ptr_eq(&Arc::downgrade(ir)))
-        });
-        if current {
+        if self.item_index(&id, source).is_some() {
             self.distortion.insert(id.clone(), d);
             // Only the displayed item, or the empty-state note, can change.
             if self.graph_view == crate::graph::View::Distortion
