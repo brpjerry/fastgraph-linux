@@ -3,7 +3,7 @@
 use crate::app::{App, Message};
 use crate::{devices, tabs, theme};
 use fastgraph_core::curve_io::local_time_string;
-use fastgraph_core::set::SetHeader;
+use fastgraph_core::set::{FileVersion, SetHeader};
 use iced::widget::{Row, button, column, row, rule, scrollable, text};
 use iced::{Alignment, Element, Length};
 use std::path::Path;
@@ -82,17 +82,17 @@ fn set_row<'a>(path: &Path, header: &SetHeader) -> Element<'a, Message> {
     entry(path, title, detail).into()
 }
 
-fn unsaved_row<'a>(path: &Path, header: &SetHeader) -> Element<'a, Message> {
+fn unsaved_row<'a>(file: &FileVersion, header: &SetHeader) -> Element<'a, Message> {
     let title = format!("Unsaved · {}", saved_label(header.saved));
     let detail = if header.name.is_empty() {
         count_label(header.count)
     } else {
         format!("{} · {}", header.name, count_label(header.count))
     };
-    entry(path, title, detail)
+    entry(file.path(), title, detail)
         .push(
             button(text("Delete"))
-                .on_press(Message::DeleteUnsaved(path.to_path_buf()))
+                .on_press(Message::DeleteUnsaved(file.clone()))
                 .padding([5, 8])
                 .style(theme::button),
         )
@@ -116,8 +116,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if !app.unsaved.is_empty() {
         list = list.push(rule::horizontal(1).style(theme::rule));
         list = list.push(devices::heading("Unsaved sessions"));
-        for (path, header) in &app.unsaved {
-            list = list.push(unsaved_row(path, header));
+        for (file, header) in &app.unsaved {
+            list = list.push(unsaved_row(file, header));
         }
     }
     scrollable(list.padding([0, 8]))

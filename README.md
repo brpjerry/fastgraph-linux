@@ -219,7 +219,8 @@ Your settings are kept. Unsaved work stays available under **Unsaved sessions**.
   place of the session, or press **Import** to add its traces to the session.
 - **Unsaved sessions** lists the sessions earlier runs left unsaved. You can open or import
   them the same way. Opening one and saving it as a set takes it off the list. **Delete** removes
-  it for good, on the first click.
+  one on the first click. If it is the session you have open, its measurements stay in the
+  session, which is then unsaved work again.
 
 ### Settings
 
@@ -249,7 +250,8 @@ Your settings are kept. Unsaved work stays available under **Unsaved sessions**.
 Each run keeps its session in a recovery file, rewritten after every change and removed once
 the session is saved or empty. The five newest recovery files are kept, plus any from the last
 14 days. Saving a session opened from an earlier run's file removes that file too, unless part of
-it could not be read or another running fastgraph uses it.
+it could not be read, it has changed since, or another running fastgraph uses it. **Delete**
+also leaves a file that has changed since it was listed or that another running fastgraph uses.
 
 ## License
 

@@ -294,19 +294,22 @@ fn load_entry(
 }
 
 /// The `.fgset` files in `dir`, newest `saved` first; unreadable ones are skipped.
-pub fn list_sets(dir: &Path) -> Vec<(PathBuf, SetHeader)> {
+pub fn list_sets(dir: &Path) -> Vec<(FileVersion, SetHeader)> {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut out: Vec<(PathBuf, SetHeader)> = rd
+    let mut out: Vec<(FileVersion, SetHeader)> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == EXTENSION))
         // Not a pipe or a device, which could block the read.
-        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
-        .filter_map(|p| read_header(&p).ok().map(|h| (p, h)))
+        .filter_map(|p| FileVersion::of(&p).ok())
+        .filter_map(|f| read_header(&f.path).ok().map(|h| (f, h)))
         .collect();
-    out.sort_by(|a, b| b.1.saved.cmp(&a.1.saved).then_with(|| a.0.cmp(&b.0)));
+    out.sort_by(|a, b| {
+        let newest_first = b.1.saved.cmp(&a.1.saved);
+        newest_first.then_with(|| a.0.path.cmp(&b.0.path))
+    });
     out
 }
 
@@ -380,18 +383,8 @@ fn is_fastgraph(pid: u32) -> bool {
     }
 }
 
-/// Deletes the recovery file at `path`, unless another running fastgraph keeps its session in it.
-pub fn delete_recovery(path: &Path) -> Result<()> {
-    if let Some(pid) = recovery_pid(path)
-        && pid != std::process::id()
-        && is_fastgraph(pid)
-    {
-        bail!("another running fastgraph uses it");
-    }
-    std::fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))
-}
-
-/// The file at a path at one moment. Every save puts a new file there, which is another one.
+/// The regular file at a path at one moment. Every save puts a new file there, which is another
+/// one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileVersion {
     path: PathBuf,
@@ -406,6 +399,9 @@ impl FileVersion {
         use std::os::unix::fs::MetadataExt;
         let ctx = || format!("looking at {}", path.display());
         let m = std::fs::metadata(path).with_context(ctx)?;
+        if !m.is_file() {
+            bail!("{} is not a file", path.display());
+        }
         Ok(FileVersion {
             path: path.to_path_buf(),
             device: m.dev(),
@@ -419,12 +415,27 @@ impl FileVersion {
         &self.path
     }
 
-    /// [`delete_recovery`], if the file is still this one.
-    pub fn delete_recovery(&self) -> Result<()> {
-        if FileVersion::of(&self.path)? != *self {
-            bail!("{} was written since", self.path.display());
+    /// Fails when this recovery file must stay: another running fastgraph keeps its session in
+    /// it, or it is no longer this version.
+    pub fn check_deletable(&self) -> Result<()> {
+        // The owner first: once it has ended it writes no newer version.
+        if let Some(pid) = recovery_pid(&self.path)
+            && pid != std::process::id()
+            && is_fastgraph(pid)
+        {
+            bail!("another running fastgraph uses it");
         }
-        delete_recovery(&self.path)
+        if FileVersion::of(&self.path)? != *self {
+            bail!("it has changed since");
+        }
+        Ok(())
+    }
+
+    /// Deletes this recovery file, if [`FileVersion::check_deletable`] allows it.
+    pub fn delete_recovery(&self) -> Result<()> {
+        self.check_deletable()?;
+        std::fs::remove_file(&self.path)
+            .with_context(|| format!("deleting {}", self.path.display()))
     }
 }
 
@@ -438,8 +449,8 @@ pub fn prune_recovery(dir: &Path, keep: usize, now: u64) -> Result<()> {
     let earlier = format!("{MIGRATED_NAME}.{EXTENSION}");
     let sets = list_sets(dir)
         .into_iter()
-        .filter(|(p, _)| p.file_name().is_none_or(|n| n != earlier.as_str()));
-    for (path, header) in sets.skip(keep) {
+        .filter(|(f, _)| f.path.file_name().is_none_or(|n| n != earlier.as_str()));
+    for (FileVersion { path, .. }, header) in sets.skip(keep) {
         if header.saved.saturating_add(RECOVERY_KEEP_SECS) >= now {
             continue;
         }
@@ -808,16 +819,17 @@ mod tests {
         for path in [&running, &ended, &own, &migrated, &unnamed] {
             std::fs::write(path, "x").unwrap();
         }
-        let refused = delete_recovery(&running);
+        let delete = |path: &Path| FileVersion::of(path).unwrap().delete_recovery();
+        let refused = delete(&running);
         for path in [&ended, &own, &migrated, &unnamed] {
-            delete_recovery(path).unwrap();
+            delete(path).unwrap();
             assert!(!path.exists(), "{}", path.display());
         }
         copy.kill().unwrap();
         copy.wait().unwrap();
         assert!(refused.is_err());
         assert!(running.exists());
-        delete_recovery(&running).unwrap();
+        delete(&running).unwrap();
         assert!(!running.exists());
     }
 
@@ -1000,7 +1012,10 @@ mod tests {
         let listed = listed
             .recv_timeout(Duration::from_secs(5))
             .expect("the listing blocked");
-        let names: Vec<_> = listed.iter().map(|(p, _)| p.file_name().unwrap()).collect();
+        let names: Vec<_> = listed
+            .iter()
+            .map(|(f, _)| f.path().file_name().unwrap())
+            .collect();
         assert_eq!(names, ["a.fgset", "link.fgset"]);
     }
 

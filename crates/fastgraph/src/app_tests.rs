@@ -2496,7 +2496,7 @@ fn unsaved_sessions_are_listed() {
     assert!(app.recovery.as_ref().unwrap().exists());
     run(&mut app, Message::PaneSelected(Pane::Sets));
     assert_eq!(app.unsaved.len(), 1, "{:?}", app.unsaved);
-    assert_eq!(app.unsaved[0].0, old);
+    assert_eq!(app.unsaved[0].0.path(), old);
     let label = format!(
         "Unsaved · {}",
         crate::browser::saved_label(app.unsaved[0].1.saved)
@@ -2530,6 +2530,13 @@ fn left_unsaved(data: &tempfile::TempDir) -> PathBuf {
     path
 }
 
+/// Click Delete on the row of the unsaved session in `path`, as it is listed now.
+fn delete_listed(app: &mut App, path: &std::path::Path) {
+    let row = app.unsaved.iter().find(|(file, _)| file.path() == path);
+    let file = row.expect("listed").0.clone();
+    run(app, Message::DeleteUnsaved(file));
+}
+
 /// Save the session as "Kept" in the sets folder.
 fn save_as_kept(app: &mut App) {
     run(app, Message::SetNameInput("Kept".into()));
@@ -2552,8 +2559,64 @@ fn saving_an_opened_unsaved_session_takes_it_off_the_list() {
     let (_, saved, _) = set::read_set(&saves.path().join("Kept.fgset")).unwrap();
     assert_eq!(saved.len(), 2);
     assert!(!opened.exists());
-    let listed: Vec<_> = app.unsaved.iter().map(|(path, _)| path.clone()).collect();
+    let listed: Vec<_> = app.unsaved.iter().map(|(file, _)| file.path()).collect();
     assert_eq!(listed, [other], "only the opened file goes");
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn rows_deleted_from_an_opened_unsaved_session_go_with_its_file() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(opened.clone()));
+    run(&mut app, Message::Delete("a-0".into()));
+    save_as_kept(&mut app);
+    let (_, saved, _) = set::read_set(&saves.path().join("Kept.fgset")).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].meta.id, "b-0");
+    assert!(!opened.exists());
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_imported_unsaved_session_is_kept_after_a_save() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let imported = opened.with_file_name("Earlier measurements.fgset");
+    std::fs::copy(&opened, &imported).unwrap();
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(opened.clone()));
+    run(&mut app, Message::ImportSet(imported.clone()));
+    save_as_kept(&mut app);
+    assert!(saves.path().join("Kept.fgset").exists());
+    assert!(!opened.exists());
+    assert!(imported.exists());
+}
+
+// A set name longer than a set's header may be is written, but can't be read.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_unreadable_copy_does_not_replace_the_opened_unsaved_session() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let opened = left_unsaved(&data);
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(opened.clone()));
+    run(&mut app, Message::SetNameInput("x".repeat(100_000)));
+    let target = saves.path().join("Kept.fgset");
+    run(&mut app, Message::SaveChecked(target.clone(), false));
+    assert!(target.exists() && set::read_set(&target).is_err());
+    assert_eq!(app.status.level, StatusLevel::Error);
+    assert!(app.dirty);
+    assert!(opened.exists());
+    // Nor does such a backup.
+    app.status.level = StatusLevel::Info;
+    delete_listed(&mut app, &opened);
+    assert_eq!(app.status.level, StatusLevel::Error);
+    assert!(opened.exists());
 }
 
 // Bugs caught: 0, False positives: 0
@@ -2639,10 +2702,11 @@ fn unsaved_sessions_can_be_deleted() {
     std::fs::rename(&path, &earlier).unwrap();
     write_pads(saves.path(), "Pads", "Velour");
     let mut app = browsing(data_in(&data), saves.path());
+    let (listed, _) = app.unsaved[0].clone();
     // Saved sets have no such button.
     let sent = click(crate::browser::view(&app), "Delete");
     assert!(
-        matches!(sent.as_slice(), [Message::DeleteUnsaved(p)] if *p == earlier),
+        matches!(sent.as_slice(), [Message::DeleteUnsaved(f)] if f.path() == earlier),
         "{sent:?}"
     );
     for message in sent {
@@ -2653,8 +2717,33 @@ fn unsaved_sessions_can_be_deleted() {
     assert_eq!(app.sets.len(), 1);
     assert!(!crate::testing::shows(crate::browser::view(&app), "Delete"));
     // One that can't be deleted says so.
-    run(&mut app, Message::DeleteUnsaved(earlier));
+    run(&mut app, Message::DeleteUnsaved(listed));
     assert_eq!(app.status.level, StatusLevel::Error);
+}
+
+// Another running copy may add to the session the row shows.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_unsaved_session_written_after_it_was_listed_is_not_deleted() {
+    let data = tempfile::tempdir().unwrap();
+    let saves = tempfile::tempdir().unwrap();
+    let path = left_unsaved(&data);
+    let mut app = browsing(data_in(&data), saves.path());
+    run(&mut app, Message::OpenSet(path.clone()));
+    let (_, mut entries, _) = set::read_set(&path).unwrap();
+    entries.push(entries[0].clone());
+    entries[2].meta.id = "c-0".into();
+    set::write_set(&path, "", &entries).unwrap();
+    delete_listed(&mut app, &path);
+    assert!(path.exists());
+    assert_eq!(app.status.level, StatusLevel::Error);
+    assert_eq!(app.unsaved[0].1.count, 3, "the row shows it as it is now");
+    // Refused, it changed nothing about the session that was opened from it.
+    assert!(!app.dirty);
+    assert!(!app.recovery.as_ref().unwrap().exists());
+    // The row now shown can be deleted.
+    delete_listed(&mut app, &path);
+    assert!(!path.exists());
 }
 
 // The session shown was read from the file and is nowhere else.
@@ -2667,7 +2756,7 @@ fn deleting_the_unsaved_session_that_is_open_backs_it_up_first() {
     let mut app = browsing(data_in(&data), saves.path());
     run(&mut app, Message::OpenSet(opened.clone()));
     assert!(!app.dirty);
-    run(&mut app, Message::DeleteUnsaved(opened.clone()));
+    delete_listed(&mut app, &opened);
     assert!(!opened.exists());
     assert_eq!(names(&app), ["a-0", "b-0"]);
     assert!(app.dirty);
@@ -2686,10 +2775,23 @@ fn the_open_unsaved_session_is_not_deleted_without_a_backup() {
     std::fs::create_dir_all(app.recovery.as_ref().unwrap().join("x")).unwrap();
     // However often it is clicked.
     for _ in 0..2 {
-        run(&mut app, Message::DeleteUnsaved(opened.clone()));
+        delete_listed(&mut app, &opened);
         assert!(opened.exists());
         assert_eq!(app.status.level, StatusLevel::Error);
     }
+    // Nor when the session changes before the worker gets to it.
+    let (open, gate) = std::sync::mpsc::channel::<()>();
+    app.worker.submit(Box::new(move || {
+        let _ = gate.recv();
+        None
+    }));
+    app.recovery_failed.store(false, Ordering::SeqCst);
+    let (file, _) = app.unsaved[0].clone();
+    let _ = app.update(Message::DeleteUnsaved(file));
+    let _ = app.update(Message::SetNameInput("Later".into()));
+    open.send(()).unwrap();
+    app.worker.flush();
+    assert!(opened.exists());
 }
 
 // Bugs caught: 0, False positives: 0
@@ -2713,7 +2815,7 @@ fn opening_over_a_session_keeps_its_recovery_file() {
     assert_eq!(kept[0].meta.kind, Kind::Sweep);
     // The old file is listed as unsaved, the live one is not.
     assert_eq!(app.unsaved.len(), 1, "{:?}", app.unsaved);
-    assert_eq!(app.unsaved[0].0, old);
+    assert_eq!(app.unsaved[0].0.path(), old);
     // An empty session leaves nothing to keep: no rotation.
     let mut empty = browsing(data_in(&data), saves.path());
     let before = empty.recovery.clone();
@@ -3935,7 +4037,7 @@ fn clearing_unsaved_work_keeps_it_as_an_unsaved_session() {
     assert_eq!(kept.len(), 1);
     run(&mut app, Message::PaneSelected(Pane::Sets));
     assert_eq!(app.unsaved.len(), 1, "{:?}", app.unsaved);
-    assert_eq!(app.unsaved[0].0, old);
+    assert_eq!(app.unsaved[0].0.path(), old);
 }
 
 // Bugs caught: 0, False positives: 0
