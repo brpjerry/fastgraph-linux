@@ -106,6 +106,16 @@ class CollectLicensesTests(unittest.TestCase):
             self.assertEqual((out / 'Cantarell-OFL.txt').read_bytes(),
                              (HERE / 'licenses/sctk-adwaita/Cantarell-OFL.txt').read_bytes())
 
+    # Its own LICENSE says nothing of the font, so the build must not pass on it.
+    # Bugs caught: 0, False positives: 0
+    def test_another_version_of_a_listed_crate_is_refused(self):
+        self.assertTrue(collect_licenses.fallback_files('sctk-adwaita', '0.10.1'))
+        with self.assertRaisesRegex(ValueError, 'sctk-adwaita 0.10.2'):
+            collect_licenses.fallback_files('sctk-adwaita', '0.10.2')
+        # Only names that are listed count, not ones that a listed name starts with.
+        self.assertEqual(collect_licenses.fallback_files('gpu', '1.0.0'), [])
+        self.assertEqual(collect_licenses.fallback_files('hexf', '0.2.1'), [])
+
     # Bugs caught: 0, False positives: 0
     def test_font_notices_name_their_copyright_holders(self):
         for name, holder in (('iced/FiraSans-OFL.txt', 'The Mozilla Foundation'),

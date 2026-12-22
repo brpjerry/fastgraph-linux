@@ -4,3 +4,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # Crates listed in packaging/arch/licenses need a manual step; see its README.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    # Also the crates that only other crates depend on: most of what is shipped.
+    allow:
+      - dependency-type: all
+    groups:
+      # A new iced often needs changes here; on its own it holds up nothing else.
+      iced:
+        patterns: ["iced*"]
+      minor-and-patch:
+        update-types: [minor, patch]
