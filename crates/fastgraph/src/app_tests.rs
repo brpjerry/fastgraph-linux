@@ -2581,6 +2581,20 @@ fn rows_deleted_from_an_opened_unsaved_session_go_with_its_file() {
 
 // Bugs caught: 0, False positives: 0
 #[test]
+fn a_set_below_the_recovery_folder_is_kept_after_a_save() {
+    let data = tempfile::tempdir().unwrap();
+    let archive = data.path().join("recovery").join("archive");
+    std::fs::create_dir_all(&archive).unwrap();
+    let pads = write_pads(&archive, "Pads", "Velour");
+    let mut app = browsing(data_in(&data), &archive);
+    run(&mut app, Message::OpenSet(pads.clone()));
+    save_as_kept(&mut app);
+    assert!(archive.join("Kept.fgset").exists());
+    assert!(pads.exists());
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
 fn an_imported_unsaved_session_is_kept_after_a_save() {
     let data = tempfile::tempdir().unwrap();
     let saves = tempfile::tempdir().unwrap();
@@ -2741,9 +2755,10 @@ fn an_unsaved_session_written_after_it_was_listed_is_not_deleted() {
     // Refused, it changed nothing about the session that was opened from it.
     assert!(!app.dirty);
     assert!(!app.recovery.as_ref().unwrap().exists());
-    // The row now shown can be deleted.
+    // The row now shown can be deleted, and the error goes.
     delete_listed(&mut app, &path);
     assert!(!path.exists());
+    assert_eq!(app.status.level, StatusLevel::Info, "{}", app.status.text);
 }
 
 // The session shown was read from the file and is nowhere else.

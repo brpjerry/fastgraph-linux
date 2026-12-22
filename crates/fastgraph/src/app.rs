@@ -935,7 +935,10 @@ impl App {
             Message::UnsavedDeleted(deleted) => {
                 self.busy = false;
                 match deleted {
-                    Ok(shown) => self.dirty |= shown,
+                    Ok(shown) => {
+                        self.dirty |= shown;
+                        self.info("Unsaved session deleted".into());
+                    }
                     Err(why) => self.error(format!("Session not deleted: {why}")),
                 }
                 self.refresh_sets();
@@ -1727,8 +1730,10 @@ impl App {
                 String::new()
             };
             let whole = problems.is_empty();
+            // Not a set in a folder below it, which is never listed as unsaved.
+            let folder = self.recovery.as_deref().and_then(Path::parent);
             self.opened_recovery = file
-                .filter(|_| self.unsaved.iter().any(|(f, _)| f.path() == path))
+                .filter(|_| folder.is_some() && path.parent() == folder)
                 .map(|file| OpenedRecovery { file, whole });
             self.saved_as = (whole && !self.in_recovery_dir(&path)).then_some(path);
             self.dirty = false;
