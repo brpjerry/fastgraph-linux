@@ -9,7 +9,7 @@ use crate::response::{Response, log_grid};
 /// The longest sweep read; corrupt metadata beyond it is refused.
 const MAX_SWEEP_SECONDS: f64 = 60.0;
 /// The IR rates analysed; a stored WAV's header beyond them is refused, bounding the FFT size.
-const ANALYSIS_RATES: std::ops::RangeInclusive<u32> = 8_000..=384_000;
+pub(crate) const ANALYSIS_RATES: std::ops::RangeInclusive<u32> = 8_000..=384_000;
 /// The highest harmonic extracted.
 pub const MAX_HARMONIC: u32 = 9;
 /// A harmonic's window ends this fraction of the gap to harmonic k+1, which arrives earlier.

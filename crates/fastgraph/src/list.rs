@@ -80,29 +80,31 @@ fn item_row<'a>(app: &'a App, item: &'a Item) -> Element<'a, Message> {
         .width(Length::Fixed(14.0))
         .height(Length::Fixed(3.0))
         .style(theme::swatch(item.color));
-    let mut line = row![
-        shown,
-        swatch,
-        name(app, item),
-        text(caption(item))
-            .size(theme::TEXT_SMALL)
-            .style(theme::text(|p| p.fg_dim)),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+    // Under the name, where they leave the buttons their room in a narrow window.
+    let mut named = column![name(app, item)];
     for (label, applies) in [
         ("audio dropout", item.dropout),
         ("input clipped", item.m.meta.clipped),
     ] {
         if applies {
-            line = line.push(
+            named = named.push(
                 text(label)
                     .size(theme::TEXT_SMALL)
                     .style(theme::text(|p| p.warn)),
             );
         }
     }
-    line = line.push(space::horizontal());
+    let mut line = row![
+        shown,
+        swatch,
+        named,
+        text(caption(item))
+            .size(theme::TEXT_SMALL)
+            .style(theme::text(|p| p.fg_dim)),
+        space::horizontal(),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
     let id = &item.m.meta.id;
     line = line
         .push(

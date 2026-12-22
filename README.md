@@ -117,7 +117,8 @@ and the microphone is measured and corrected. A file of another Length is not de
 If a sweep's timing jumps in a way that neither another clock, a Bluetooth link nor noise
 canceling explains, audio was lost or repeated on the way and the curve can't be trusted. The
 measurement is kept, with a warning and the mark "audio dropout" in the list: measure it again.
-Sweeps played from this computer are checked too.
+Sweeps played from this computer are checked too. A sweep without the mark can still have lost a
+little audio, or lost it in a way that cancels out clock drift.
 
 ### RTA mode
 

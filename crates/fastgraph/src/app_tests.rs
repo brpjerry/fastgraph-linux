@@ -217,6 +217,22 @@ fn a_sweep_that_lost_audio_is_kept_with_a_warning() {
     assert!(marked(&app));
 }
 
+// Such a sweep is the one to delete and measure again.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_sweep_with_every_warning_can_be_deleted_in_a_narrow_window() {
+    let mut app = plain(None);
+    heard(&mut app, 0.0, true);
+    app.items[0].dropout = true;
+    let mut ui = crate::testing::ui((900.0, 600.0), app.view());
+    for label in ["audio dropout", "input clipped", "Delete"] {
+        assert!(ui.find(label).is_ok(), "{label}");
+    }
+    ui.click("Delete").unwrap();
+    let sent = ui.messages();
+    assert!(matches!(sent.as_slice(), [Message::Delete(_)]), "{sent:?}");
+}
+
 // The file does not say so: the sweeps are checked again when it is opened.
 // Bugs caught: 0, False positives: 0
 #[test]

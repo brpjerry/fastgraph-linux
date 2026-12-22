@@ -18,6 +18,7 @@ use realfft::RealFftPlanner;
 use realfft::num_complex::Complex;
 
 use crate::deconv::ImpulseResponse;
+use crate::distortion::ANALYSIS_RATES;
 
 /// The largest drift two ordinary audio clocks explain; nothing is checked up to here. Each is
 /// within about 100 ppm of its nominal rate.
@@ -47,32 +48,38 @@ const MIN_PEAK_RATIO: f32 = 8.0;
 const MIN_BANDS: usize = 10;
 
 /// Whether the sweep behind `ir`, a long IR (see [`crate::deconv::long_ir`]) with `drift_ppm`
-/// resampled away, lost or repeated audio on its way. `false` whenever a different clock, a
-/// Bluetooth link or noise canceling could explain the timing, or the IR is too noisy to tell.
+/// resampled away, shows that audio was lost or repeated on its way. `false` whenever a
+/// different clock, a Bluetooth link or noise canceling could explain the timing, or the IR is
+/// too noisy to tell, so it does not prove a sweep whole: a small loss, or one that cancels
+/// another clock's drift, goes unnoticed.
 pub fn audio_dropped(ir: &ImpulseResponse, drift_ppm: f64) -> bool {
-    if drift_ppm.abs() <= MAX_CLOCK_DRIFT_PPM {
-        return false;
-    }
-    let arrivals = arrivals(ir);
-    if arrivals.len() < MIN_BANDS {
-        return false;
-    }
-    let step = arrivals
-        .iter()
-        .zip(&arrivals[2..])
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0, f64::max);
-    let (first, last) = arrivals
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &t| {
-            (lo.min(t), hi.max(t))
-        });
-    step > MAX_STEP_SECONDS || last - first > MAX_SPREAD_SECONDS
+    drift_ppm.abs() > MAX_CLOCK_DRIFT_PPM
+        && ANALYSIS_RATES.contains(&ir.rate)
+        && jumps(&arrivals(ir))
 }
 
-/// The arrival time in seconds of each band that stands out of the noise, lowest band first:
-/// the peak of the band's envelope around the main peak.
-fn arrivals(ir: &ImpulseResponse) -> Vec<f64> {
+/// Whether the arrival times of neighbouring bands, `None` for one lost in the noise, differ by
+/// more than a gradual speed change can explain.
+fn jumps(arrivals: &[Option<f64>]) -> bool {
+    let clear = arrivals.iter().flatten();
+    if clear.clone().count() < MIN_BANDS {
+        return false;
+    }
+    let step = (1..=2).any(|gap| {
+        let pairs = arrivals.iter().zip(&arrivals[gap..]);
+        pairs
+            .filter_map(|(a, b)| Some(((*a)? - (*b)?).abs()))
+            .any(|apart| apart > MAX_STEP_SECONDS)
+    });
+    let (first, last) = clear.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &t| {
+        (lo.min(t), hi.max(t))
+    });
+    step || last - first > MAX_SPREAD_SECONDS
+}
+
+/// The arrival time in seconds of each band, lowest first: the peak of the band's envelope
+/// around the main peak. `None` for a band that does not stand out of the noise.
+fn arrivals(ir: &ImpulseResponse) -> Vec<Option<f64>> {
     let fs = f64::from(ir.rate);
     let reach = (SEARCH_SECONDS * fs).round() as usize;
     let from = ir.peak.saturating_sub(reach);
@@ -114,7 +121,7 @@ fn arrivals(ir: &ImpulseResponse) -> Vec<f64> {
     };
     (0..=bands)
         .map(|i| BAND_LO_HZ * (i as f64 / BANDS_PER_OCTAVE).exp2())
-        .filter_map(|centre| {
+        .map(|centre| {
             let re = part(centre, Complex::new(1.0, 0.0));
             let im = part(centre, Complex::new(0.0, -1.0));
             let envelope: Vec<f32> = re
@@ -278,6 +285,24 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
+    fn bands_lost_in_the_noise_keep_their_place() {
+        // A gradual change over all 19 bands, 7.5 ms from end to end.
+        let mut bands: Vec<_> = (0..19)
+            .map(|i| Some(f64::from(i) * 0.0075 / 18.0))
+            .collect();
+        assert!(!jumps(&bands));
+        bands[6..14].fill(None);
+        assert!(!jumps(&bands), "nor across a gap");
+        // A step with no clear band beside it.
+        let mut bands: Vec<_> = (0..19)
+            .map(|i| Some(if i < 9 { 0.0 } else { 0.005 }))
+            .collect();
+        (bands[7], bands[10]) = (None, None);
+        assert!(jumps(&bands));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
     fn noise_and_tiny_responses_give_no_verdict() {
         let noise = ImpulseResponse {
             rate: RATE,
@@ -285,9 +310,15 @@ mod tests {
             peak: RATE as usize / 2,
         };
         assert!(!audio_dropped(&noise, -3000.0));
-        for (samples, peak) in [(vec![], 0), (vec![1.0], 0), (vec![0.0, 1.0, 0.5], 9)] {
+        // The last is a rate no device has, from a broken file: the FFT would be huge.
+        for (rate, samples, peak) in [
+            (RATE, vec![], 0),
+            (RATE, vec![1.0], 0),
+            (RATE, vec![0.0, 1.0, 0.5], 9),
+            (u32::MAX, vec![0.0, 1.0, 0.5], 1),
+        ] {
             let ir = ImpulseResponse {
-                rate: RATE,
+                rate,
                 samples,
                 peak,
             };
