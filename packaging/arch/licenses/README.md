@@ -31,13 +31,14 @@ crate. On that branch, for each crate it names:
 
 1. Find the new version's upstream commit: `.cargo_vcs_info.json` in the
    published crate, `~/.cargo/registry/src/*/<crate>-<version>/` after a
-   `cargo fetch`.
+   `cargo fetch --locked`.
 2. Compare the upstream license files at that commit with the copies here, and
    replace the copies that changed. For `iced_graphics` and `sctk-adwaita`,
    also check that the embedded font files are still the ones in the table.
 3. Rename the crate's key in `fallbacks.json` to the new version. If the crate
    now publishes every notice itself, delete the key instead.
-4. Update the version and commit in the table above.
+4. Update the version and commit in the table above. If you deleted the key,
+   remove its row and any file here that nothing else uses.
 
 `python packaging/arch/collect-licenses.py <new folder>` checks the result
 without building the package. It stops at the first crate that still needs

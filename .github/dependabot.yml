@@ -17,4 +17,5 @@ updates:
       iced:
         patterns: ["iced*"]
       minor-and-patch:
+        exclude-patterns: ["iced*"]
         update-types: [minor, patch]
