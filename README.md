@@ -114,6 +114,12 @@ Start `fastgraph` from the application menu or a terminal. The left pane has thr
 The sweep can start at any time, and latency doesn't matter. Clock drift between the player
 and the microphone is measured and corrected. A file of another Length is not detected.
 
+If a sweep's timing jumps in a way that neither another clock, a Bluetooth link nor noise
+canceling explains, audio was lost or repeated on the way and the curve can't be trusted. The
+measurement is kept, with a warning and the mark "audio dropout" in the list: measure it again.
+Sweeps played from this computer are checked too. A sweep without the mark can still have lost a
+little audio, or lost it in a way that cancels out clock drift.
+
 ### RTA mode
 
 Switch **Mode** to **RTA**.

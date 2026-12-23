@@ -456,6 +456,15 @@ pub(crate) mod testutil {
         20.0 * (eval(b) / eval(a)).log10()
     }
 
+    /// `x` at the positions `position` gives for sample 0, 1, … until they run past its end.
+    pub(crate) fn played_at(x: &[f32], position: impl FnMut(usize) -> f64) -> Vec<f32> {
+        (0..)
+            .map(position)
+            .take_while(|&at| at < x.len() as f64)
+            .map(|at| super::interpolate(x, at, 1.0) as f32)
+            .collect()
+    }
+
     /// Deterministic uniform white noise with unit RMS.
     pub(crate) fn white_noise(len: usize, seed: u64) -> Vec<f32> {
         let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;

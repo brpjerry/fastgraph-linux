@@ -206,9 +206,14 @@ fn single_measurement(label: &str, out: Vec<SessionEvent>) -> (Response, f64) {
             SessionEvent::Measured {
                 response,
                 drift_ppm,
+                dropout,
                 clipped,
                 ..
             } => {
+                assert!(
+                    !dropout,
+                    "{label}: taken for a dropout at {drift_ppm:.0} ppm"
+                );
                 assert!(!clipped, "{label}: clipped");
                 measured.push((response.aligned(ALIGN_HZ), drift_ppm));
             }

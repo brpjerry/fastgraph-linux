@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::EventSink;
 use crate::deconv::{ImpulseResponse, deconvolve, gate, long_ir, response_from_ir};
 use crate::detect::{DetectEvent, Detector};
+use crate::dropout::audio_dropped;
 use crate::response::Response;
 use crate::rta::Rta;
 use crate::signal::{MIN_SWEEP_RATE, SweepLength};
@@ -56,6 +57,8 @@ pub enum SessionEvent {
         /// The sweep's length, for [`crate::distortion::analyse`].
         sweep_seconds: f64,
         drift_ppm: f64,
+        /// Audio was lost or repeated during the sweep (see [`crate::dropout`]).
+        dropout: bool,
         clipped: bool,
     },
     MissingEnd,
@@ -355,15 +358,18 @@ fn measure(c: &crate::detect::Capture) -> SessionEvent {
     let run = || {
         deconvolve(&c.recording, c.marker_a, c.drift_ratio, c.length, c.rate).map(|raw| {
             let response = response_from_ir(&gate(&raw));
-            (response, long_ir(&raw, c.length.seconds()))
+            let ir = long_ir(&raw, c.length.seconds());
+            let dropout = audio_dropped(&ir, c.drift_ppm);
+            (response, ir, dropout)
         })
     };
     match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(Ok((response, ir))) => SessionEvent::Measured {
+        Ok(Ok((response, ir, dropout))) => SessionEvent::Measured {
             response,
             ir,
             sweep_seconds: c.length.seconds(),
             drift_ppm: c.drift_ppm,
+            dropout,
             clipped: c.clipped,
         },
         Ok(Err(e)) => SessionEvent::Failed(format!("{e:#}")),

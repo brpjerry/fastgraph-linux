@@ -187,6 +187,9 @@ pub struct Item {
     pub color: usize,
     /// A sweep's impulse response, kept for the set it is saved in.
     pub ir: Option<Arc<ImpulseResponse>>,
+    /// Audio was lost or repeated during the sweep. Not stored: a set's
+    /// sweeps are checked again when it is opened.
+    pub dropout: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -256,6 +259,9 @@ pub enum Message {
         std::sync::Weak<ImpulseResponse>,
         Box<fastgraph_core::distortion::Distortion>,
     ),
+    /// Audio was lost during the sweep with this id: the impulse response
+    /// checked on the worker (a late result for another one is dropped).
+    DropoutFound(String, std::sync::Weak<ImpulseResponse>),
     /// A worker job panicked, with the panic's text.
     WorkerPanicked(String),
     /// Start a new audio engine after the connection failed.
@@ -914,6 +920,11 @@ impl App {
                 self.error(format!("Background task failed: {why}"));
             }
             Message::DistortionReady(id, source, d) => self.distortion_ready(id, &source, *d),
+            Message::DropoutFound(id, source) => {
+                if let Some(i) = self.item_index(&id, &source) {
+                    self.items[i].dropout = true;
+                }
+            }
             Message::PaneSelected(pane) => {
                 self.pane = pane;
                 self.now = Instant::now();
@@ -1050,6 +1061,7 @@ impl App {
                 ir,
                 sweep_seconds,
                 drift_ppm,
+                dropout,
                 clipped,
             } => {
                 match self.state {
@@ -1058,7 +1070,14 @@ impl App {
                     // A late result after Stop is stale.
                     _ => return Task::none(),
                 }
-                return self.add_measurement(response, ir, sweep_seconds, drift_ppm, clipped);
+                return self.add_measurement(
+                    response,
+                    ir,
+                    sweep_seconds,
+                    drift_ppm,
+                    dropout,
+                    clipped,
+                );
             }
             SessionEvent::MissingEnd => {
                 if matches!(self.state, Activity::Measuring { .. }) {
@@ -1199,6 +1218,7 @@ impl App {
         ir: ImpulseResponse,
         sweep_seconds: f64,
         drift_ppm: f64,
+        dropout: bool,
         clipped: bool,
     ) -> Task<Message> {
         // Listen takes the Side shown; a sweep played here, the one it played.
@@ -1234,10 +1254,19 @@ impl App {
             response,
         };
         self.add_item(m, Some(ir));
+        if let Some(item) = self.items.last_mut() {
+            item.dropout = dropout;
+        }
         self.redraw();
-        let text = format!("Measured · drift {drift_ppm:+.0} ppm");
+        let mut text = format!("Measured · drift {drift_ppm:+.0} ppm");
+        if dropout {
+            text.push_str(" · audio dropped out, measure again");
+        }
         if clipped {
-            self.warn(format!("{text} · input clipped"));
+            text.push_str(" · input clipped");
+        }
+        if dropout || clipped {
+            self.warn(text);
         } else {
             self.info(text);
         }
@@ -1271,6 +1300,7 @@ impl App {
             m,
             color,
             ir,
+            dropout: false,
         });
         if let Some(item) = self.items.last() {
             self.queue_distortion(item);
@@ -1599,6 +1629,9 @@ impl App {
                 response: e.response,
             };
             self.push_item(m, e.ir.map(Arc::new));
+            if let Some(item) = self.items.last() {
+                self.queue_dropout_check(item);
+            }
         }
         if !replace {
             self.session_changed();

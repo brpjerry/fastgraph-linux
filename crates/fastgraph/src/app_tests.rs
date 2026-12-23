@@ -100,6 +100,7 @@ fn measured(db: f64, clipped: bool) -> Message {
         },
         sweep_seconds: 6.0,
         drift_ppm: 41.0,
+        dropout: false,
         clipped,
     })
 }
@@ -166,6 +167,85 @@ fn clipped_capture_shows_warning() {
         "{}",
         app.status.text
     );
+}
+
+/// What the analysis reports of a Short sweep that lost `lost` samples halfway through.
+fn analysed_sweep(lost: usize) -> Message {
+    let stimulus = sweep_stimulus(SweepLength::Short, PLAY_RATE);
+    let cut = stimulus.sweep_start + stimulus.sweep_len / 2;
+    let mut stream = vec![0.0; PLAY_RATE as usize];
+    stream.extend_from_slice(&stimulus.samples[..cut]);
+    stream.extend_from_slice(&stimulus.samples[cut + lost..]);
+    stream.extend(vec![0.0; PLAY_RATE as usize]);
+    let (events, results) = mpsc::channel();
+    let (blocks, capture) = mpsc::channel();
+    let session = Session::start(
+        capture,
+        Box::new(move |event| {
+            let _ = events.send(event);
+        }),
+    );
+    session.send(SessionCommand::Rate(PLAY_RATE));
+    session.send(SessionCommand::SetMode(Mode::Sweep(SweepLength::Short)));
+    blocks.send(stream).unwrap();
+    loop {
+        match results.recv_timeout(Duration::from_secs(60)) {
+            Ok(event @ SessionEvent::Measured { .. }) => return Message::Session(event),
+            Ok(SessionEvent::Level { .. } | SessionEvent::BestRatio(_)) => {}
+            other => panic!("no measurement: {other:?}"),
+        }
+    }
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_sweep_that_lost_audio_is_kept_with_a_warning() {
+    let marked = |app: &App| crate::testing::shows(list::view(app), "audio dropout");
+    let mut app = plain(None);
+    app.state = Activity::Listening;
+    run(&mut app, analysed_sweep(0));
+    assert_eq!(app.status.level, StatusLevel::Info, "{}", app.status.text);
+    assert!(!marked(&app));
+    run(&mut app, analysed_sweep(1024));
+    assert_eq!(app.items.len(), 2, "the measurement is kept");
+    assert_eq!(app.status.level, StatusLevel::Warn);
+    assert!(
+        app.status.text.contains("audio dropped out"),
+        "{}",
+        app.status.text
+    );
+    assert!(marked(&app));
+}
+
+// Such a sweep is the one to delete and measure again.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_sweep_with_every_warning_can_be_deleted_in_a_narrow_window() {
+    let mut app = plain(None);
+    heard(&mut app, 0.0, true);
+    app.items[0].dropout = true;
+    let mut ui = crate::testing::ui((900.0, 600.0), app.view());
+    for label in ["audio dropout", "input clipped", "Delete"] {
+        assert!(ui.find(label).is_ok(), "{label}");
+    }
+    ui.click("Delete").unwrap();
+    let sent = ui.messages();
+    assert!(matches!(sent.as_slice(), [Message::Delete(_)]), "{sent:?}");
+}
+
+// The file does not say so: the sweeps are checked again when it is opened.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_opened_set_marks_the_sweep_that_lost_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = plain(data_in(&dir));
+    app.state = Activity::Listening;
+    run(&mut app, analysed_sweep(0));
+    run(&mut app, analysed_sweep(1024));
+    let again = reopened(&app);
+    let dropouts: Vec<bool> = again.items.iter().map(|i| i.dropout).collect();
+    assert_eq!(dropouts, [false, true]);
+    assert!(crate::testing::shows(list::view(&again), "audio dropout"));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -1366,6 +1446,7 @@ fn render_snapshots() {
                 },
                 sweep_seconds: 6.0,
                 drift_ppm: 38.0,
+                dropout: false,
                 clipped: side == Side::R,
             }),
         );
@@ -1928,6 +2009,7 @@ fn phase_tab_draws_only_traces_with_phase() {
             },
             sweep_seconds: 6.0,
             drift_ppm: 0.0,
+            dropout: false,
             clipped: false,
         }),
     );
@@ -2775,6 +2857,7 @@ fn tilted() -> Message {
         },
         sweep_seconds: 6.0,
         drift_ppm: 41.0,
+        dropout: false,
         clipped: false,
     })
 }
@@ -3157,6 +3240,7 @@ fn distortion_is_analysed_on_arrival() {
             },
             sweep_seconds: 6.0,
             drift_ppm: 0.0,
+            dropout: false,
             clipped: false,
         }),
     );
@@ -4259,6 +4343,7 @@ fn render_png_exports() {
                 },
                 sweep_seconds: 6.0,
                 drift_ppm: 38.0,
+                dropout: false,
                 clipped: false,
             }),
         );
