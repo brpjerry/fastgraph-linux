@@ -12,6 +12,14 @@ collect_licenses = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collect_licenses)
 
 
+# Fixed here, so that updating a crate in fallbacks.json breaks no test.
+LISTED = patch.object(collect_licenses, 'FALLBACKS', {
+    'gpu-alloc-0.6.2': ['gpu-alloc/COPYING'],
+    'iced_core-0.14.0': ['iced/LICENSE'],
+    'sctk-adwaita-0.10.1': ['sctk-adwaita/Cantarell-OFL.txt'],
+})
+
+
 def dep(pkg, *kinds):
     return {'pkg': pkg, 'dep_kinds': [{'kind': kind} for kind in kinds]}
 
@@ -53,6 +61,7 @@ class CollectLicensesTests(unittest.TestCase):
                 self.assertIn(f'`{name.split("/")[0]}/', documented, name)
 
     # Bugs caught: 0, False positives: 0
+    @LISTED
     def test_fallback_copied_only_for_exact_version(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -84,6 +93,7 @@ class CollectLicensesTests(unittest.TestCase):
                     collect_licenses.collect(root / 'refused')
 
     # Bugs caught: 0, False positives: 0
+    @LISTED
     def test_font_notice_is_added_beside_the_crates_own_license(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -105,6 +115,16 @@ class CollectLicensesTests(unittest.TestCase):
             self.assertEqual((out / 'LICENSE').read_text(), 'crate notice\n')
             self.assertEqual((out / 'Cantarell-OFL.txt').read_bytes(),
                              (HERE / 'licenses/sctk-adwaita/Cantarell-OFL.txt').read_bytes())
+
+    # Its own LICENSE says nothing of the font, so the build must not pass on it.
+    # Bugs caught: 0, False positives: 0
+    @LISTED
+    def test_another_version_of_a_listed_crate_is_refused(self):
+        self.assertTrue(collect_licenses.fallback_files('sctk-adwaita', '0.10.1'))
+        with self.assertRaisesRegex(ValueError, 'sctk-adwaita 0.10.2'):
+            collect_licenses.fallback_files('sctk-adwaita', '0.10.2')
+        # Only names that are listed count, not ones that a listed name starts with.
+        self.assertEqual(collect_licenses.fallback_files('gpu', '1.0.0'), [])
 
     # Bugs caught: 0, False positives: 0
     def test_font_notices_name_their_copyright_holders(self):

@@ -23,5 +23,24 @@ Each file is copied verbatim from the upstream commit recorded in the crate's
 | svg_fmt 0.4.5 | `rust_debug/LICENSE` | nical/rust_debug `93f414cd572b5c2781df93dbdc068ed13443d05a` (MIT, one of its `MIT/Apache-2.0` options) |
 | hexf-parse 0.2.1 | `hexf/CC0-1.0.txt` | lifthrasiir/hexf `4225763d744183d720f575ae96d04161b4d08ea0` ships no license text; its Cargo.toml declares `CC0-1.0`. The file is the SPDX CC0-1.0 text from Arch's `/usr/share/licenses/spdx/` |
 
-When `Cargo.lock` moves one of these crates to another version, the build
-fails until its notice is checked and its entry updated.
+## Updating a crate
+
+When `Cargo.lock` moves one of these crates to another version, the package
+build (the Arch package job on a Dependabot pull request) fails and names the
+crate. On that branch, for each crate it names:
+
+1. Find the new version's upstream commit: `.cargo_vcs_info.json` in the
+   published crate, `~/.cargo/registry/src/*/<crate>-<version>/` after a
+   `cargo fetch --locked`.
+2. Compare the upstream license files at that commit with the copies here, and
+   replace the copies that changed. For `iced_graphics` and `sctk-adwaita`,
+   also check that the embedded font files are still the ones in the table.
+3. Rename the crate's key in `fallbacks.json` to the new version. If the crate
+   now publishes every notice itself, delete the key instead.
+4. Update the version and commit in the table above. If you deleted the key,
+   take the crate out of its rows, and remove a row that names no other crate
+   and any notice file that `fallbacks.json` and the tests no longer use.
+
+`python packaging/arch/collect-licenses.py <new folder>` checks the result
+without building the package. It stops at the first crate that still needs
+this.

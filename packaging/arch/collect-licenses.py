@@ -14,6 +14,19 @@ LICENSES = Path(__file__).parent / 'licenses'
 FALLBACKS = json.loads((LICENSES / 'fallbacks.json').read_text())
 
 
+def fallback_files(name, version):
+    """The notices listed for exactly this version. Another version of a listed
+    crate is an error even when it ships a license of its own: that may still
+    leave out a font's."""
+    files = FALLBACKS.get(f'{name}-{version}')
+    # A version starts with a digit: 'gpu-alloc-0.6.2' lists gpu-alloc, not gpu.
+    if files is None and any(key.startswith(f'{name}-') and key[len(name) + 1].isdigit()
+                             for key in FALLBACKS):
+        raise ValueError(f'{name} {version} is not the version of {name} in licenses/fallbacks.json; '
+                         'see "Updating a crate" in licenses/README.md')
+    return files or []
+
+
 def packaged_dependencies(metadata):
     """Everything the binary's package resolves to through normal and build
     dependencies, skipping dev-only edges (test harnesses are not shipped).
@@ -57,7 +70,7 @@ def collect(destination):
         folder = destination / f"{package['name']}-{package['version']}"
         # licenses/<group>/<file> is copied to <crate folder>/<file>, beside
         # any notices the crate publishes itself.
-        files = FALLBACKS.get(f"{package['name']}-{package['version']}", [])
+        files = fallback_files(package['name'], package['version'])
         if not notices and not files:
             raise ValueError(f"No bundled license notice found for {package['name']} {package['version']}")
         for name in files:
